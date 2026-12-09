@@ -1,8 +1,8 @@
 Package: org.alarmapp.unlockreplayguard
 Name: UnlockReplayGuard (17.0 RootHide)
-Version: 0.1.1
+Version: 0.2.0
 Architecture: iphoneos-arm64e
-Description: RootHide iOS 17.0 delayed notification replay diagnostic; suppression is OFF by default.
+Description: RootHide iOS 17.0 delayed notification replay diagnostic; targeted experimental suppression ON by default.
 Maintainer: Local test
 Author: Local test
 Section: Tweaks

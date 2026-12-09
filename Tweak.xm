@@ -115,6 +115,8 @@ static BOOL URGShouldSuppress(id request, NSString *stage, BOOL canMute) {
 
 // Known notification UI controller in available iOS 17 tweak references.
 // The fallback is intentionally visual-only; it cannot guarantee sound muting.
+// Restore a controller's original visibility if reused for a non-target alert.
+static char kURGOriginalViewStateKey;
 %group URGAppearance
 %hook NCNotificationShortLookViewController
 - (void)viewWillAppear:(BOOL)animated {
@@ -122,10 +124,22 @@ static BOOL URGShouldSuppress(id request, NSString *stage, BOOL canMute) {
     BOOL suppress = URGShouldSuppress(req, @"viewWillAppear", YES);
     %orig;
     UIView *view = ((UIViewController *)self).view;
+    NSDictionary *prior = objc_getAssociatedObject(self, &kURGOriginalViewStateKey);
     if (suppress) {
+        if (!prior) {
+            prior = @{@"hidden": @(view.hidden),
+                      @"interaction": @(view.userInteractionEnabled)};
+            objc_setAssociatedObject(self, &kURGOriginalViewStateKey, prior,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         view.hidden = YES;
         view.userInteractionEnabled = NO;
-        URGLog(@"EXPERIMENT: hid stale banner view. Actual audio result needs testing.");
+        URGLog(@"EXPERIMENT: stale banner hidden; second sound still unverified.");
+    } else if (prior) {
+        view.hidden = [prior[@"hidden"] boolValue];
+        view.userInteractionEnabled = [prior[@"interaction"] boolValue];
+        objc_setAssociatedObject(self, &kURGOriginalViewStateKey, nil,
+                                 OBJC_ASSOCIATION_ASSIGN);
     }
 }
 %end
