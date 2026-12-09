@@ -14,17 +14,17 @@
 
 ## Build
 
-This repository is a **Theos rootless tweak**:
+This repository is a **Theos RootHide tweak** (iOS 17.0).
 
 ```sh
-make package FINALPACKAGE=1
+make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
 ```
 
-For CI, see the **Build iOS 17 Alarm Bugfix** workflow artifacts under Actions. The original LegacyAlarmOneTest app remains unchanged in its own repository.
+For CI, see **Build iOS 17 RootHide DEB** under Actions. Download the artifact named `AlarmBugfix-iOS17-RootHide-DEB`. The original LegacyAlarmOneTest app remains unchanged in its own repository.
 
 ## 1. Observe only (default)
 
-1. Install the rootless DEB using your jailbreak package manager.
+1. Install the `iphoneos-arm64e` RootHide DEB using your RootHide jailbreak package manager.
 2. Respring.
 3. Keep original alarm app notifications: notification permission ON, sound ON, banner ON, lock screen OFF, notification center OFF, badge OFF.
 4. Let one alarm sound while locked, leave the device locked 2 minutes, and then unlock.
@@ -67,3 +67,11 @@ Return to observation mode by setting `Enabled` to `false` (or deleting the plis
 - Are other apps and fresh notifications unaffected?
 
 If the banner is gone but the second sound remains, the next step is to trace an *earlier sound presentation route*. We must not call this a fix until that is verified.
+
+
+## RootHide build details
+
+- Built with the [RootHide Theos fork](https://github.com/roothide/theos) and `THEOS_PACKAGE_SCHEME=roothide`, not the ordinary rootless scheme.
+- The DEB architecture must be `iphoneos-arm64e`. The GitHub Action verifies this before uploading artifacts.
+- This is a **prototype only**: installation and iOS 17.0 injection are not yet device-verified, and actual second-sound prevention is not established.
+- For RootHide Bootstrap, SpringBoard tweak injection may require enabling injection through your RootHide setup; simply installing the DEB cannot guarantee the tweak is loaded.

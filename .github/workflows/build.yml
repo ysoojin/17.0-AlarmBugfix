@@ -1,4 +1,4 @@
-name: Build iOS 17 Alarm Bugfix
+name: Build iOS 17 RootHide DEB
 on:
   push:
     branches: [main]
@@ -6,15 +6,31 @@ on:
 permissions:
   contents: read
 jobs:
-  build:
+  build-roothide:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - uses: waruhachi/theos-action@v2.4.6
-      - name: Build rootless DEB
-        run: make clean package FINALPACKAGE=1
+      - name: Install RootHide Theos
+        uses: waruhachi/theos-action@v2.4.6
+        with:
+          theos-src: roothide/theos
+          theos-branch: master
+      - name: Build RootHide package
+        run: make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+      - name: Verify RootHide package architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(packages/*.deb)
+          test -f "${files[0]}"
+          for deb in "${files[@]}"; do
+            echo "DEB: $deb"
+            dpkg-deb --field "$deb" Package Version Architecture
+            test "$(dpkg-deb --field "$deb" Architecture)" = "iphoneos-arm64e"
+            dpkg-deb --contents "$deb" | head -40
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: AlarmBugfix-iOS17-rootless-DEB
+          name: AlarmBugfix-iOS17-RootHide-DEB
           path: packages/*.deb
           if-no-files-found: error
