@@ -17,6 +17,8 @@ jobs:
           theos-branch: master
       - name: Build RootHide package
         run: make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+      - name: Install DEB inspection tool
+        run: brew install dpkg
       - name: Verify RootHide package architecture
         shell: bash
         run: |
