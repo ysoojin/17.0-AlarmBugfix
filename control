@@ -1,0 +1,9 @@
+Package: org.alarmapp.unlockreplayguard
+Name: UnlockReplayGuard (17.0 prototype)
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Experimental observation of delayed unlock banners on iOS 17.0; suppression defaults OFF.
+Maintainer: Local test
+Author: Local test
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 17.0)
