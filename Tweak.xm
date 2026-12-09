@@ -5,7 +5,7 @@
 
 // iOS 17.0 only. EXPERIMENTAL: this cannot prove that muting a bulletin here
 // prevents the sound of a banner already being presented. Logging is on by
-// default; suppression MUST be explicitly enabled by the user.
+// default; suppression is on for the listed app unless Enabled=false is configured.
 static NSString *const kPrefsPath =
     @"/var/mobile/Library/Preferences/org.alarmapp.unlockreplayguard.plist";
 
@@ -77,7 +77,8 @@ static BOOL URGShouldSuppress(id request, NSString *stage, BOOL canMute) {
     if (![targets isKindOfClass:NSArray.class]) targets = @[@"com.xiaohaoxinxi.nz.hy"];
     BOOL matching = [section isKindOfClass:NSString.class] && [targets containsObject:section];
     BOOL unlocked = URGIsUnlocked();
-    BOOL enabled = [prefs[@"Enabled"] boolValue]; // default NO
+    id enabledOption = prefs[@"Enabled"];
+    BOOL enabled = enabledOption ? [enabledOption boolValue] : YES; // default ON, only allowlisted apps
     double minimumAge = [prefs[@"MinimumAgeSeconds"] doubleValue];
     if (minimumAge < 10 || minimumAge > 3600) minimumAge = 20.0;
     BOOL stale = (age >= minimumAge && age < 24 * 3600);
@@ -120,8 +121,8 @@ static BOOL URGShouldSuppress(id request, NSString *stage, BOOL canMute) {
     id req = URGCall(self, NSSelectorFromString(@"notificationRequest"));
     BOOL suppress = URGShouldSuppress(req, @"viewWillAppear", YES);
     %orig;
+    UIView *view = ((UIViewController *)self).view;
     if (suppress) {
-        UIView *view = ((UIViewController *)self).view;
         view.hidden = YES;
         view.userInteractionEnabled = NO;
         URGLog(@"EXPERIMENT: hid stale banner view. Actual audio result needs testing.");
@@ -144,7 +145,7 @@ static BOOL URGShouldSuppress(id request, NSString *stage, BOOL canMute) {
         }
         if (class_getInstanceMethod(controller, @selector(viewWillAppear:))) {
             %init(URGAppearance);
-            URGLog(@"appearance observer installed (observation mode by default)");
+            URGLog(@"appearance observer installed (targeted suppression enabled by default)");
         }
         SEL early = NSSelectorFromString(
             @"_initWithNotificationRequest:revealingAdditionalContentOnPresentation:");
