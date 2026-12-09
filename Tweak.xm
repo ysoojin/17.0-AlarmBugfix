@@ -3,171 +3,145 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-// iOS 17.0 only. EXPERIMENTAL: this cannot prove that muting a bulletin here
-// prevents the sound of a banner already being presented. Logging is on by
-// default; suppression is on for the listed app unless Enabled=false is configured.
-static NSString *const kPrefsPath =
+// iOS 17.0 / RootHide experimental fix.
+// Stop delayed re-presentation at a notification dispatch/banner destination,
+// not after a banner's UIView has already appeared.
+
+static NSString *const kURPrefs =
     @"/var/mobile/Library/Preferences/org.alarmapp.unlockreplayguard.plist";
+static NSString *const kOriginalAlarmBundle = @"com.xiaohaoxinxi.nz.hy";
 
-static id URGCall(id object, SEL selector) {
-    if (!object || ![object respondsToSelector:selector]) return nil;
-    return ((id (*)(id, SEL))objc_msgSend)(object, selector);
+static id URCall(id obj, NSString *selectorName) {
+    SEL sel = NSSelectorFromString(selectorName);
+    if (!obj || ![obj respondsToSelector:sel]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
 }
 
-static void URGSet(id object, SEL selector, id argument) {
-    if (!object || ![object respondsToSelector:selector]) return;
-    ((void (*)(id, SEL, id))objc_msgSend)(object, selector, argument);
-}
-
-static NSDictionary *URGPrefs(void) {
-    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:kPrefsPath];
-    return [dict isKindOfClass:NSDictionary.class] ? dict : @{};
-}
-
-static void URGLog(NSString *text) {
-    NSLog(@"[UnlockReplayGuard] %@", text);
-}
-
-static BOOL URGIsUnlocked(void) {
-    Class cls = NSClassFromString(@"SBLockScreenManager");
-    if (!cls) return NO; // Fail open: never suppress when lock state is unknown.
-    id manager = URGCall((id)cls, NSSelectorFromString(@"sharedInstance"));
-    if (!manager) return NO;
-    NSArray<NSString *> *selectors = @[@"isUILocked", @"isLocked"];
-    for (NSString *name in selectors) {
-        SEL s = NSSelectorFromString(name);
-        if ([manager respondsToSelector:s]) {
-            BOOL locked = ((BOOL (*)(id, SEL))objc_msgSend)(manager, s);
-            return !locked;
-        }
+static BOOL URBool(id obj, NSString *name, BOOL *known) {
+    SEL sel = NSSelectorFromString(name);
+    if (!obj || ![obj respondsToSelector:sel]) {
+        *known = NO;
+        return NO;
     }
-    return NO;
+    *known = YES;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
 }
 
-static NSString *URGSection(id request, id bulletin) {
-    id value = URGCall(request, NSSelectorFromString(@"sectionIdentifier"));
-    if (![value isKindOfClass:NSString.class]) {
-        value = URGCall(bulletin, NSSelectorFromString(@"sectionID"));
+static NSDictionary *URPrefs(void) {
+    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:kURPrefs];
+    return [p isKindOfClass:[NSDictionary class]] ? p : @{};
+}
+
+// Return YES only if the iPhone is fully back in an unlocked interface.
+// Face ID authentication while still showing the lock screen is not enough.
+static BOOL URFullyUnlocked(void) {
+    Class lockClass = NSClassFromString(@"SBLockScreenManager");
+    id manager = URCall((id)lockClass, @"sharedInstance");
+    BOOL haveLocked = NO, haveVisible = NO;
+    BOOL locked = URBool(manager, @"isUILocked", &haveLocked);
+    BOOL visible = URBool(manager, @"isLockScreenVisible", &haveVisible);
+    return haveLocked && haveVisible && !locked && !visible;
+}
+
+static NSString *URSection(id request) {
+    id section = URCall(request, @"sectionIdentifier");
+    if (![section isKindOfClass:[NSString class]]) {
+        section = URCall(URCall(request, @"bulletin"), @"sectionID");
     }
-    return [value isKindOfClass:NSString.class] ? value : nil;
+    return [section isKindOfClass:[NSString class]] ? section : nil;
 }
 
-static NSDate *URGTime(id request, id bulletin) {
-    for (id source in @[bulletin ?: NSNull.null, request ?: NSNull.null]) {
-        if (source == NSNull.null) continue;
-        for (NSString *key in @[@"date", @"publicationDate", @"creationDate"]) {
-            id found = URGCall(source, NSSelectorFromString(key));
-            if ([found isKindOfClass:NSDate.class]) return found;
-        }
+// NCNotificationRequest.timestamp exists in the iOS 17 dump. The earlier
+// prototype omitted it, making missing bulletin dates a likely fail-open path.
+static NSDate *UROriginalDate(id request) {
+    id t = URCall(request, @"timestamp");
+    if ([t isKindOfClass:[NSDate class]]) return t;
+    id bulletin = URCall(request, @"bulletin");
+    for (NSString *name in @[@"date", @"publicationDate", @"recencyDate"]) {
+        t = URCall(bulletin, name);
+        if ([t isKindOfClass:[NSDate class]]) return t;
     }
     return nil;
 }
 
-static BOOL URGShouldSuppress(id request, NSString *stage, BOOL canMute) {
-    if (!request) {
-        URGLog([NSString stringWithFormat:@"%@ no request; fail open", stage]);
-        return NO;
-    }
-    id bulletin = URGCall(request, NSSelectorFromString(@"bulletin"));
-    NSString *section = URGSection(request, bulletin);
-    NSDate *date = URGTime(request, bulletin);
-    NSTimeInterval age = date ? [NSDate.date timeIntervalSinceDate:date] : -1;
-    NSDictionary *prefs = URGPrefs();
-    NSArray *targets = prefs[@"TargetBundleIDs"];
-    if (![targets isKindOfClass:NSArray.class]) targets = @[@"com.xiaohaoxinxi.nz.hy"];
-    BOOL matching = [section isKindOfClass:NSString.class] && [targets containsObject:section];
-    BOOL unlocked = URGIsUnlocked();
-    id enabledOption = prefs[@"Enabled"];
-    BOOL enabled = enabledOption ? [enabledOption boolValue] : YES; // default ON, only allowlisted apps
-    double minimumAge = [prefs[@"MinimumAgeSeconds"] doubleValue];
-    if (minimumAge < 10 || minimumAge > 3600) minimumAge = 20.0;
-    BOOL stale = (age >= minimumAge && age < 24 * 3600);
+static BOOL URShouldDrop(id request, NSString *stage) {
+    NSString *section = URSection(request);
+    if (![section isKindOfClass:[NSString class]]) return NO;
 
-    URGLog([NSString stringWithFormat:
-        @"%@ section=%@ age=%.1fs unlocked=%d target=%d stale=%d enabled=%d "
-         "bulletin=%@",
-        stage, section ?: @"(unknown)", age, unlocked, matching, stale, enabled,
-        URGCall(bulletin, NSSelectorFromString(@"bulletinID")) ?: @"(unknown)"]);
-
-    // Guard every condition. A guessed private API, missing date or unknown lock
-    // state cannot suppress the alert.
-    if (!(enabled && matching && unlocked && stale)) return NO;
-    if (canMute && bulletin &&
-        [bulletin respondsToSelector:NSSelectorFromString(@"setSound:")]) {
-        URGSet(bulletin, NSSelectorFromString(@"setSound:"), nil);
-        URGLog(@"EXPERIMENT: set bulletin sound to nil at delayed presentation "
-               "(might be too late to prevent re-alert)");
+    NSDictionary *prefs = URPrefs();
+    NSArray *allowed = prefs[@"TargetBundleIDs"];
+    if (![allowed isKindOfClass:[NSArray class]]) {
+        allowed = @[kOriginalAlarmBundle];
     }
+    if (![allowed containsObject:section]) return NO;
+
+    id option = prefs[@"Enabled"];
+    BOOL enabled = option ? [option boolValue] : YES; // opt-out
+
+    NSDate *time = UROriginalDate(request);
+    NSTimeInterval age = time ? [NSDate.date timeIntervalSinceDate:time] : -1;
+    double minAge = [prefs[@"MinimumAgeSeconds"] doubleValue];
+    if (minAge < 10 || minAge > 3600) minAge = 20;
+    BOOL stale = (age >= minAge && age < 86400);
+    BOOL home = URFullyUnlocked();
+
+    NSLog(@"[UnlockReplayGuard] %@ bundle=%@ age=%.1fs stale=%d "
+          @"fullyUnlocked=%d enabled=%d timestamp=%@",
+          stage, section, age, stale, home, enabled,
+          time ?: @"(unavailable)");
+
+    if (!(enabled && stale && home)) return NO;
+    NSLog(@"[UnlockReplayGuard] DROP %@ bundle=%@ age=%.1fs",
+          stage, section, age);
     return YES;
 }
 
-// On some iOS releases this constructor path is earlier than view appearance.
-// Method existence is checked before installing the hook.
-%group URGEarly
-%hook NCNotificationShortLookViewController
-- (id)_initWithNotificationRequest:(id)request
-    revealingAdditionalContentOnPresentation:(BOOL)reveal {
-    URGShouldSuppress(request, @"early-init", YES);
-    return %orig;
+// Highest-level observed SpringBoard notification dispatch. If queued old
+// requests re-enter the dispatcher when unlocking, stop them before alerting.
+%group URDispatcher
+%hook NCNotificationDispatcher
+- (void)postNotificationWithRequest:(id)request {
+    if (URShouldDrop(request, @"dispatcher")) return;
+    %orig;
 }
 %end
 %end
 
-// Known notification UI controller in available iOS 17 tweak references.
-// The fallback is intentionally visual-only; it cannot guarantee sound muting.
-// Restore a controller's original visibility if reused for a non-target alert.
-static char kURGOriginalViewStateKey;
-%group URGAppearance
-%hook NCNotificationShortLookViewController
-- (void)viewWillAppear:(BOOL)animated {
-    id req = URGCall(self, NSSelectorFromString(@"notificationRequest"));
-    BOOL suppress = URGShouldSuppress(req, @"viewWillAppear", YES);
+// iOS 17 verified banner destination entry point. Unlike the old
+// NCNotificationShortLookViewController viewWillAppear hook, skipping %orig
+// happens before the banner presentation flow proceeds. The sound may still
+// originate elsewhere; only device testing can confirm sound suppression.
+%group URBanner
+%hook SBNotificationBannerDestination
+- (void)postNotificationRequest:(id)request {
+    if (URShouldDrop(request, @"bannerDestination")) return;
     %orig;
-    UIView *view = ((UIViewController *)self).view;
-    NSDictionary *prior = objc_getAssociatedObject(self, &kURGOriginalViewStateKey);
-    if (suppress) {
-        if (!prior) {
-            prior = @{@"hidden": @(view.hidden),
-                      @"interaction": @(view.userInteractionEnabled)};
-            objc_setAssociatedObject(self, &kURGOriginalViewStateKey, prior,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        view.hidden = YES;
-        view.userInteractionEnabled = NO;
-        URGLog(@"EXPERIMENT: stale banner hidden; second sound still unverified.");
-    } else if (prior) {
-        view.hidden = [prior[@"hidden"] boolValue];
-        view.userInteractionEnabled = [prior[@"interaction"] boolValue];
-        objc_setAssociatedObject(self, &kURGOriginalViewStateKey, nil,
-                                 OBJC_ASSOCIATION_ASSIGN);
-    }
 }
 %end
 %end
 
 %ctor {
     @autoreleasepool {
-        NSString *os = UIDevice.currentDevice.systemVersion;
-        if (![os hasPrefix:@"17.0"]) {
-            URGLog([NSString stringWithFormat:@"iOS %@ is not 17.0; not loading", os]);
-            return;
+        NSString *version = UIDevice.currentDevice.systemVersion;
+        if (![version isEqualToString:@"17.0"]) return;
+
+        BOOL bannerReady = NO, dispatcherReady = NO;
+        Class banner = NSClassFromString(@"SBNotificationBannerDestination");
+        SEL bannerSelector = NSSelectorFromString(@"postNotificationRequest:");
+        if (banner && class_getInstanceMethod(banner, bannerSelector)) {
+            %init(URBanner);
+            bannerReady = YES;
         }
-        Class controller = NSClassFromString(@"NCNotificationShortLookViewController");
-        if (!controller) {
-            URGLog(@"NCNotificationShortLookViewController absent; no hooks installed");
-            return;
+
+        Class dispatcher = NSClassFromString(@"NCNotificationDispatcher");
+        SEL dispatcherSelector = NSSelectorFromString(@"postNotificationWithRequest:");
+        if (dispatcher && class_getInstanceMethod(dispatcher, dispatcherSelector)) {
+            %init(URDispatcher);
+            dispatcherReady = YES;
         }
-        if (class_getInstanceMethod(controller, @selector(viewWillAppear:))) {
-            %init(URGAppearance);
-            URGLog(@"appearance observer installed (targeted suppression enabled by default)");
-        }
-        SEL early = NSSelectorFromString(
-            @"_initWithNotificationRequest:revealingAdditionalContentOnPresentation:");
-        if (class_getInstanceMethod(controller, early)) {
-            %init(URGEarly);
-            URGLog(@"early-init observer installed");
-        } else {
-            URGLog(@"early-init private selector absent; sound suppression unverified");
-        }
+
+        NSLog(@"[UnlockReplayGuard] v0.3.0 loaded iOS=%@ "
+              @"bannerHook=%d dispatcherHook=%d",
+              version, bannerReady, dispatcherReady);
     }
 }
